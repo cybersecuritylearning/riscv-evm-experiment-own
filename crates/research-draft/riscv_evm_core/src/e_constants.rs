@@ -407,6 +407,9 @@ pub const LOG1_INPUT_REGISTER_9: u32 = 9;
 pub const LOG1_INPUT_REGISTER_10: u32 = 10;
 
 // Log2
+pub const LOG2_INPUT_REGISTER_1: u32 = 1; // offset
+pub const LOG2_INPUT_REGISTER_2: u32 = 2; // size
+pub const LOG2_INPUT_REGISTER_3: u32 = 3; // topic1 = x3..x10, topic2 = x11..x18
 
 // Log3
 
@@ -464,6 +467,8 @@ pub const RETURN_INPUT_REGISTER_1: u32 = 1;
 pub const RETURN_INPUT_REGISTER_2: u32 = 2;
 
 // DelegateCall
+// Inputs use the CALL_INPUT_REGISTER_* layout; x1 holds the success flag (1/0) afterwards
+pub const DELEGATE_CALL_OUTPUT_REGISTER: u32 = 1;
 
 // Create2
 pub const CREATE_2_INPUT_REGISTER_1: u32 = 1;
