@@ -1,5 +1,5 @@
 [workspace]
-members = [ "bins/e2e-tests", "crates/research-draft/counter_riscvim32_smart_contract_asm", "crates/research-draft/riscv_evm", "crates/research-draft/riscv_evm_core","crates/research-final/benchmarks", "crates/research-final/handler", "crates/research-final/primitives"]
+members = [ "bins/e2e-tests", "crates/research-draft/counter_riscvim32_smart_contract_asm", "crates/research-draft/uups_proxy_riscvim32_smart_contract_asm", "crates/research-draft/riscv_evm", "crates/research-draft/riscv_evm_core","crates/research-final/benchmarks", "crates/research-final/handler", "crates/research-final/primitives"]
 
 
 

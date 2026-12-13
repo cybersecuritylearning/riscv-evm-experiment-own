@@ -13,7 +13,7 @@ use revm::{
     context::{ContextTr, JournalOutput, JournalTr},
     database::CacheDB,
     interpreter::Host,
-    primitives::{Address, B256, Log, LogData, U256, keccak256},
+    primitives::{Address, B256, Bytes, Log, LogData, U256, keccak256},
     state::Bytecode,
 };
 use riscv_evm_core::{MemoryChuckSize, e_constants::*, interfaces::MemoryInterface};
@@ -863,7 +863,31 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                 Ok(vec![context.eth_context.journal().finalize()])
             }
             RiscvEVMECalls::Log2 => {
-                // TODO: Implement Log2 (would not be implementing this, it would consume to much registers, a better way to go around this would to store the topic in memory not in a register (or stack in the case of the native evm))
+                // [offset, size, topic1 (x3..x10), topic2 (x11..x18)]
+                // Unlike Log1 this does not finalize the journal: the log stays pending in the
+                // journal next to the state changes of the current transaction.
+                let offset = vm.registers.read_reg(LOG2_INPUT_REGISTER_1);
+                let size = vm.registers.read_reg(LOG2_INPUT_REGISTER_2);
+
+                let mut data = Vec::with_capacity(size as usize);
+                for i in offset..(offset + size) {
+                    data.push(vm.memory.read_mem(i, MemoryChuckSize::BYTE).unwrap() as u8);
+                }
+
+                let mut topics = Vec::with_capacity(2);
+                for t in 0..2u32 {
+                    let limbs: Vec<u32> = (0..8u32)
+                        .map(|l| vm.registers.read_reg(LOG2_INPUT_REGISTER_3 + t * 8 + l))
+                        .collect();
+                    topics.push(B256::new(u32_vec_to_u256(&limbs)));
+                }
+
+                let log_data = LogData::new_unchecked(topics, data.into());
+                context.eth_context.log(Log {
+                    address: context.address,
+                    data: log_data,
+                });
+
                 Ok(vec![])
             }
             RiscvEVMECalls::Log3 => {
@@ -1196,20 +1220,16 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                 Ok(vec![])
             }
             RiscvEVMECalls::DelegateCall => {
-                // Similar to CallCode but also keeps sender and value from original call
-                let gas_1 = vm.registers.read_reg(CALL_INPUT_REGISTER_1);
-                let gas_2 = vm.registers.read_reg(CALL_INPUT_REGISTER_2);
-                let gas_3 = vm.registers.read_reg(CALL_INPUT_REGISTER_3);
-                let gas_4 = vm.registers.read_reg(CALL_INPUT_REGISTER_4);
-                let gas_5 = vm.registers.read_reg(CALL_INPUT_REGISTER_5);
-                let gas_6 = vm.registers.read_reg(CALL_INPUT_REGISTER_6);
-                let gas_7 = vm.registers.read_reg(CALL_INPUT_REGISTER_7);
-                let gas_8 = vm.registers.read_reg(CALL_INPUT_REGISTER_8);
-
-                let _gas = u32_vec_to_u256(&vec![
-                    gas_1, gas_2, gas_3, gas_4, gas_5, gas_6, gas_7, gas_8,
-                ]);
-
+                // Runs the code of `address` inside the *current* frame: same address(this),
+                // same caller, same storage (journal). Only the calldata is swapped for the call.
+                //
+                // Register ABI (inputs are the same layout as Call, the value registers are unused):
+                //   x1..x8   gas (ignored)
+                //   x9..x13  target address
+                //   x22/x23  args offset / size in memory
+                //   x24/x25  return offset / size in memory
+                // Output: x1 = 1 on success, 0 if the callee reverted or errored.
+                // `context.return_data` is set to the callee's output (RETURNDATASIZE/COPY).
                 let address_1 = vm.registers.read_reg(CALL_INPUT_REGISTER_9);
                 let address_2 = vm.registers.read_reg(CALL_INPUT_REGISTER_10);
                 let address_3 = vm.registers.read_reg(CALL_INPUT_REGISTER_11);
@@ -1220,52 +1240,58 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                     address_1, address_2, address_3, address_4, address_5,
                 ]);
 
-                // No value registers read because DelegateCall preserves the value from the original call
-
                 let args_offset = vm.registers.read_reg(CALL_INPUT_REGISTER_22);
                 let args_size = vm.registers.read_reg(CALL_INPUT_REGISTER_23);
 
                 let return_offset = vm.registers.read_reg(CALL_INPUT_REGISTER_24);
-                let _return_size = vm.registers.read_reg(CALL_INPUT_REGISTER_25);
+                let return_size = vm.registers.read_reg(CALL_INPUT_REGISTER_25);
 
-                let mut call_data = vec![0u8; args_size as usize];
+                let mut call_data = Vec::with_capacity(args_size as usize);
                 for i in args_offset..(args_offset + args_size) {
                     call_data.push(vm.memory.read_mem(i, MemoryChuckSize::BYTE).unwrap() as u8);
                 }
 
-                let mut new_context = context.clone();
-                // Keep the same address (this contract)
-                // Keep the original caller
-                new_context.eth_context.modify_tx(|tx| {
-                    tx.data = call_data.into();
-                    // Keep the same value from original call
-                    tx.value = context.eth_context.tx.value;
-                });
-
-                // Get code from target address
-                let code = new_context
+                let code = context
                     .eth_context
                     .load_account_code(Address::from(address))
                     .unwrap_or_default()
                     .data;
 
-                // No value transfer in DelegateCall
+                // Swap the calldata for the duration of the call and restore it afterwards.
+                let saved_calldata = context.eth_context.tx.data.clone();
+                context.eth_context.modify_tx(|tx| {
+                    tx.data = call_data.into();
+                });
+                context.return_data = Bytes::new();
 
                 let mut new_vm =
                     Vm::from_bin_u8(code.0.to_vec()).map_err(|_| VMErrors::VMCallError(1))?;
-                new_vm.run(false, &mut new_context);
+                new_vm.run(false, context);
 
-                // Storing the sub-context return data to memory
-                for (i, byte) in new_context.return_data.iter().enumerate() {
-                    let byte_addr = return_offset + i as u32;
-                    vm.memory
-                        .write_mem(byte_addr as u32, MemoryChuckSize::BYTE, *byte as u32);
+                context.eth_context.modify_tx(|tx| {
+                    tx.data = saved_calldata;
+                });
+
+                // Copy (at most `return_size` bytes of) the output into memory
+                for (i, byte) in context
+                    .return_data
+                    .iter()
+                    .take(return_size as usize)
+                    .enumerate()
+                {
+                    vm.memory.write_mem(
+                        return_offset + i as u32,
+                        MemoryChuckSize::BYTE,
+                        *byte as u32,
+                    );
                 }
 
-                Ok(vec![
-                    context.eth_context.journal().finalize(),
-                    new_context.eth_context.journal().finalize(),
-                ])
+                vm.registers.write_reg(
+                    DELEGATE_CALL_OUTPUT_REGISTER,
+                    if new_vm.exit_code == 0 { 1 } else { 0 },
+                );
+
+                Ok(vec![])
             }
             RiscvEVMECalls::Create2 => {
                 // First the initcode is obtained from the tx.data
@@ -1419,7 +1445,7 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                 let return_offset = vm.registers.read_reg(CALL_INPUT_REGISTER_24);
                 let _return_size = vm.registers.read_reg(CALL_INPUT_REGISTER_25);
 
-                let mut call_data = vec![0u8; args_size as usize];
+                let mut call_data = Vec::with_capacity(args_size as usize);
                 for i in args_offset..(args_offset + args_size) {
                     call_data.push(vm.memory.read_mem(i, MemoryChuckSize::BYTE).unwrap() as u8);
                 }
@@ -1433,6 +1459,8 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                 new_context.eth_context.modify_tx(|tx| {
                     tx.data = call_data.into();
                 });
+                // Don't leak the caller's previous return data into a failing callee
+                new_context.return_data = Bytes::new();
 
                 let code = new_context
                     .eth_context
@@ -1453,14 +1481,14 @@ pub fn process_ecall(vm: &mut Vm, context: &mut Context) -> Result<Vec<JournalOu
                         .write_mem(byte_addr as u32, MemoryChuckSize::BYTE, *byte as u32);
                 }
 
-                Ok(vec![
-                    context.eth_context.journal().finalize(),
-                    new_context.eth_context.journal().finalize(),
-                ])
+                // A static call cannot change state, so there is nothing to commit. Do NOT finalize
+                // the caller's journal here: that would drop the caller's pending state changes.
+                Ok(vec![])
             }
             RiscvEVMECalls::Revert => {
                 // This ECALL Halts the vm returning the output, reverting state changes using the journal
                 vm.running = false;
+                vm.exit_code = 1;
 
                 let offset = vm.registers.read_reg(REVERT_INPUT_REGISTER_1);
                 let size = vm.registers.read_reg(REVERT_INPUT_REGISTER_2);

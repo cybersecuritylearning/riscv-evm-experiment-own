@@ -34,6 +34,9 @@ pub enum VMErrors {
     CodeLoadError(String),
 }
 
+/// Upper bound on instructions executed by one `Vm::run` (runaway-loop guard).
+pub const MAX_STEPS: u32 = 100_000;
+
 #[derive(Debug, Clone)]
 pub struct Vm {
     pub registers: Registers,
@@ -696,7 +699,10 @@ impl Vm {
                         // Funct3 for jal
                         self.pc += 4;
                         self.registers.write_reg(jtype.rd as u32, self.pc);
-                        self.pc += jtype.imm as u32 - 4; // self.pc += imm "not" self.pc = self.pc + 4 + imm
+                        // pc was already advanced by 4 above, so the target is (pc_of_jal + imm).
+                        // Wrapping arithmetic: a backward jump has a "negative" imm (huge as u32)
+                        // and would overflow-panic in debug builds with plain `+=`.
+                        self.pc = self.pc.wrapping_add(jtype.imm as u32).wrapping_sub(4);
                         Ok(true)
                     }
                     _ => return Err(VMErrors::InvalidOpcode(decoded_instruction.opcode)),
@@ -715,7 +721,7 @@ impl Vm {
             match self.step(debug_mode, context) {
                 Ok(true) => {
                     count += 1;
-                    if count > 100 {
+                    if count > MAX_STEPS {
                         self.running = false;
                     } else {
                         continue;
@@ -729,6 +735,7 @@ impl Vm {
                         }
                     }
                     self.running = false;
+                    self.exit_code = 1;
                 }
             }
         }
