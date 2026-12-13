@@ -1,0 +1,56 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "UUPS: debug one test",
+      "cargo": {
+        "args": [
+          "test", "--no-run",
+          "-p", "uups_proxy_riscvim32_smart_contract_asm",
+          "--test", "uups"
+        ],
+        "filter": { "name": "uups", "kind": "test" }
+      },
+      "args": [
+        "proxy_forwards_calls_and_keeps_state_in_proxy_storage",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "env": { "RUST_BACKTRACE": "1" },
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "UUPS: debug all tests",
+      "cargo": {
+        "args": [
+          "test", "--no-run",
+          "-p", "uups_proxy_riscvim32_smart_contract_asm",
+          "--test", "uups"
+        ],
+        "filter": { "name": "uups", "kind": "test" }
+      },
+      "args": ["--test-threads=1", "--nocapture"],
+      "env": { "RUST_BACKTRACE": "1" },
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "riscv_evm: debug VM unit tests",
+      "cargo": {
+        "args": ["test", "--no-run", "-p", "riscv_evm", "--lib"],
+        "filter": { "name": "riscv_evm", "kind": "lib" }
+      },
+      "args": ["--test-threads=1", "--nocapture"],
+      "env": { "RUST_BACKTRACE": "1" },
+      "cwd": "${workspaceFolder}"
+    }
+    ]
+}
